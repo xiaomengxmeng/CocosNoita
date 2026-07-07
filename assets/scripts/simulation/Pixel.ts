@@ -1,4 +1,4 @@
-import { Color, Material } from "cc";
+import { Color } from "cc";
 import { MaterialType } from "./MaterialType";
 
 
@@ -21,6 +21,8 @@ export interface Pixel{
     velocityX:number;
     /** 速度Y */
     velocityY:number;
+    /** 流动性水平方向惯性，0=无，1=右，-1=左 */
+    flowDirection:number;
     /** 衰变材料 */
     decayMaterial:MaterialType;
     /** 是否是生物体 */
@@ -41,6 +43,7 @@ export namespace Pixel{
             fallingFrames: 0,
             velocityX: 0,
             velocityY: 0,
+            flowDirection: 0,
             decayMaterial: MaterialType.Air,
             isCreatureBody: false,
             isPlayerSpell: false
