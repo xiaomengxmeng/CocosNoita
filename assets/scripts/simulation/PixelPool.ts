@@ -59,6 +59,7 @@ export class PixelPool {
             pixel.decayMaterial = MaterialType.Air;
             pixel.isCreatureBody = false;
             pixel.isPlayerSpell = false;
+            pixel.moveProbability = -1;
             
             return pixel;
         }
@@ -78,7 +79,8 @@ export class PixelPool {
             flowDirection: 0,
             decayMaterial: MaterialType.Air,
             isCreatureBody: false,
-            isPlayerSpell: false
+            isPlayerSpell: false,
+            moveProbability: -1
         };
     }
 

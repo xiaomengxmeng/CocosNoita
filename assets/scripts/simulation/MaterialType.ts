@@ -23,6 +23,8 @@ export enum MaterialType {
     Lava = 10,
     /** 碎片 */
     Debris = 11,
+    /** 水蒸气 */
+    Steam = 12,
 }
 export enum PixelMovementMode{
     Static=0,

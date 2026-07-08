@@ -65,6 +65,10 @@ export interface MaterialDefinition {
     burnLifetimeMin: number;
     /** 燃烧生命周期最大值 */
     burnLifetimeMax: number;
+    /** 燃烧火焰是否上升（默认 true；木头设为 false 以缓慢上升，避免灰被带飞） */
+    burnRise: boolean;
+    /** 指定缓慢冷却速率（°C/帧，>0 时跳过猛烈的扩散/牛顿冷却，用于熔岩、水蒸气） */
+    coolingRate: number;
 }
 
 
@@ -104,6 +108,8 @@ export class MaterialDatabase {
         alternateBurnoutChance: 0,
         burnLifetimeMin: 1,
         burnLifetimeMax: 1,
+        burnRise: true,
+        coolingRate: 0,
     };
 
     /**
@@ -143,7 +149,7 @@ export class MaterialDatabase {
     }
     public static initialize(): void {
         if (this.initialized) return;
-        this.definitions = new Array<MaterialDefinition>(12);
+        this.definitions = new Array<MaterialDefinition>(13);
 
         // 空气：可被替换、不阻挡玩家，是所有空格子的默认材料
         this.definitions[MaterialType.Air] = this.createDef(
@@ -260,6 +266,7 @@ export class MaterialDatabase {
                 blocksPlayer: true,
                 igniteTemperature: 125,
                 flammability: 0.64,
+                burnRise: false,
                 burnoutMaterial: MaterialType.Ash,
                 alternateBurnoutMaterial: MaterialType.Smoke,
                 alternateBurnoutChance: 0.35,
@@ -268,13 +275,14 @@ export class MaterialDatabase {
             }
         );
 
-        // 灰烬：轻质粉末，是燃烧后的残留物
+        // 灰烬：轻质粉末，是燃烧后的残留物，会随时间消散
         this.definitions[MaterialType.Ash] = this.createDef(
             MaterialType.Ash,
             "灰烬",
             new Color(78, 74, 68, 255),
             18,
             {
+                startLifetime: 420,
                 movementMode: PixelMovementMode.Powder,
                 verticalDirection: -1,
                 canMoveVertical: true,
@@ -282,6 +290,7 @@ export class MaterialDatabase {
                 moveProbability: 0.75,
                 lateralProbability: 0.55,
                 canBeDisplaced: true,
+                consumesLifetime: true,
             }
         );
 
@@ -341,6 +350,7 @@ export class MaterialDatabase {
                 isHeatSource: true,
                 igniteTemperature: 160,
                 burnoutMaterial: MaterialType.Stone,
+                coolingRate: 1.5,
             }
         );
 
@@ -360,6 +370,27 @@ export class MaterialDatabase {
                 lateralProbability: 0.65,
                 canBeDisplaced: true,
                 consumesLifetime: true,
+            }
+        );
+
+        // 水蒸气：轻质气体，水沸腾后生成，缓慢冷却后冷凝回水（形成水循环）
+        this.definitions[MaterialType.Steam] = this.createDef(
+            MaterialType.Steam,
+            "水蒸气",
+            new Color(214, 220, 226, 205),
+            -12,
+            {
+                startTemperature: 130,
+                movementMode: PixelMovementMode.Gas,
+                verticalDirection: 1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 3,
+                moveProbability: 0.9,
+                lateralProbability: 0.8,
+                canBeDisplaced: true,
+                coolingRate: 0.15,
             }
         );
 
@@ -411,6 +442,11 @@ export class MaterialDatabase {
             decay = sourceDef.alternateBurnoutMaterial;
         }
         burning.decayMaterial = decay;
+        // 木头等不上升的燃烧材料：给火焰一个很低的上升概率，使其缓慢上升而非急升
+        // （缓升可避免燃尽后的灰烬被火焰直接带飞到空中静止）
+        if (!sourceDef.burnRise) {
+            burning.moveProbability = 0.18;
+        }
         burning.updatedThisFrame = true;
         return burning;
     }

@@ -29,6 +29,8 @@ export interface Pixel{
     isCreatureBody:boolean;
     /** 是否是玩家法术 */
     isPlayerSpell:boolean;
+    /** 每像素移动概率覆盖（-1 = 使用材料定义；木头燃烧火焰设为低值以缓慢上升） */
+    moveProbability:number;
 }
 export namespace Pixel{
     //从材料类型创建像素
@@ -46,7 +48,8 @@ export namespace Pixel{
             flowDirection: 0,
             decayMaterial: MaterialType.Air,
             isCreatureBody: false,
-            isPlayerSpell: false
+            isPlayerSpell: false,
+            moveProbability: -1
         }
     }
 }
