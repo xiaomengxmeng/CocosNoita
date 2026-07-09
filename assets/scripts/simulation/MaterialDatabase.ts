@@ -78,6 +78,17 @@ export class MaterialDatabase {
     private static definitions: MaterialDefinition[] = [];
     private static initialized = false;
     private static readonly AmbientTemperature: number = 20;
+
+    // ===== 高度温度场（低处热 / 高处冷）=====
+    /** 低处(y=0)环境温度：热低地 */
+    private static readonly TEMP_BOTTOM: number = 45;
+    /** 高处(y=H-1)环境温度：极寒峰顶 */
+    private static readonly TEMP_TOP: number = -20;
+    /** 深处地热温度：仅最底部深坑略高于凝固阈值，使最深处熔岩保持熔融、不凝固 */
+    private static readonly GEOTHERMAL_BOTTOM: number = 360;
+    /** 地热影响高度比例：仅最底部约 12% 高度有地热，其余高度熔岩正常冷却凝固 */
+    private static readonly GEOTHERMAL_HEIGHT_FRAC: number = 0.12;
+
     /** Pixel 对象池 */
     private static pixelPool: PixelPool = new PixelPool(10000);
 
@@ -315,13 +326,19 @@ export class MaterialDatabase {
             }
         );
 
-        // 冰：静态材料，低温，融化后变成水
+        // 冰：粉末材料，低温，受重力下落；密度 25 低于水 30，落入水中会停在水面（浮在水上），融化后变成水
         this.definitions[MaterialType.Ice] = this.createDef(
             MaterialType.Ice,
             "冰",
             new Color(132, 218, 255, 255),
-            76,
+            25,
             {
+                movementMode: PixelMovementMode.Powder,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                moveProbability: 1,
+                lateralProbability: 1,
                 startTemperature: -8,
                 blocksPlayer: true,
                 burnoutMaterial: MaterialType.Water,
@@ -350,7 +367,7 @@ export class MaterialDatabase {
                 isHeatSource: true,
                 igniteTemperature: 160,
                 burnoutMaterial: MaterialType.Stone,
-                coolingRate: 1.5,
+                coolingRate: 0.5,
             }
         );
 
@@ -467,8 +484,31 @@ export class MaterialDatabase {
     public static getPoolStats(): { created: number; reused: number; returned: number; poolSize: number } {
         return this.pixelPool.getStats();
     }
-    /** 获取环境温度 */
+    /** 获取环境温度（固定常量，用于新生成像素的默认起始温度参考） */
     public static get Ambient(): number {
         return this.AmbientTemperature;
+    }
+
+    /** 高度归一化：0=底部(低/热)，1=顶部(高/冷) */
+    private static heightT(y: number, height: number): number {
+        return height <= 1 ? 0 : y / (height - 1);
+    }
+
+    /** 某高度的环境温度（空气/水/水蒸气等的冷却目标），线性插值：低处热、高处冷 */
+    public static ambientAt(y: number, height: number): number {
+        const t = MaterialDatabase.heightT(y, height);
+        return MaterialDatabase.TEMP_BOTTOM
+            + (MaterialDatabase.TEMP_TOP - MaterialDatabase.TEMP_BOTTOM) * t;
+    }
+
+    /** 熔岩在某高度的平衡温度 = max(空气环境, 地热)。
+     *  低处地热>300 → 熔岩保持高温不凝固；高地热消失 → 向冷环境冷却、跌破300凝固成石头。 */
+    public static lavaEquilibrium(y: number, height: number): number {
+        const air = MaterialDatabase.ambientAt(y, height);
+        const t = MaterialDatabase.heightT(y, height);
+        const geo = t >= MaterialDatabase.GEOTHERMAL_HEIGHT_FRAC
+            ? 0
+            : MaterialDatabase.GEOTHERMAL_BOTTOM * (1 - t / MaterialDatabase.GEOTHERMAL_HEIGHT_FRAC);
+        return Math.max(air, geo);
     }
 }

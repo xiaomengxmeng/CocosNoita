@@ -15,11 +15,11 @@ export class InteractionSystem {
     }
 
     /** 邻域传导系数（满足 4·D + G < 1 保证显式差分稳定） */
-    private static readonly THERMAL_DIFFUSION = 0.1;
+    private static readonly THERMAL_DIFFUSION = 0.06;
     /** 全局牛顿冷却系数：所有材料向环境温度回落 */
     private static readonly AMBIENT_RELAX = 0.04;
     /** 热源向相邻非空气材料的直接传热比例（优化模式下的蔓延兜底） */
-    private static readonly DIRECT_TRANSFER = 0.18;
+    private static readonly DIRECT_TRANSFER = 0.10;
 
     public step(grid: PixelGrid, mode: PixelSimulationMode, maxPixelsPerStep: number): void {
         if (mode === PixelSimulationMode.ActivePixels) {
@@ -130,8 +130,8 @@ export class InteractionSystem {
             this.freezeToIce(grid, x, y);
             return;
         }
-        // 4b) 融化：冰被加热到环境温度以上（受火/熔岩加热）才融化为水
-        if (pixel.materialType === MaterialType.Ice && pixel.temperature > MaterialDatabase.Ambient) {
+        // 4b) 融化：冰被加热到 0°C 以上融化为水（与冻结阈值 0°C 统一，由高度温度场驱动）
+        if (pixel.materialType === MaterialType.Ice && pixel.temperature > 0) {
             this.meltToWater(grid, x, y);
             return;
         }
@@ -160,13 +160,23 @@ export class InteractionSystem {
     private conductHeat(grid: PixelGrid, x: number, y: number, def: MaterialDefinition): void {
         const pixel = grid.getCell(x, y);
         if (!pixel) return;
-        const ambient = MaterialDatabase.Ambient;
+        const ambient = MaterialDatabase.ambientAt(y, grid.height);
 
         // 4 邻域（含空气）显式差分传导 + 全局牛顿冷却回归环境
         let newTemp: number;
         if (def.coolingRate > 0) {
             // 指定缓慢冷却速率的材料（熔岩、水蒸气）：线性降温，避免光速凝固 / 过快消散
-            newTemp = Math.max(ambient, pixel.temperature - def.coolingRate);
+            if (pixel.materialType === MaterialType.Lava) {
+                // ② 暴露度冷却：接触空气越多冷却越快。
+                //   · 下落中的熔岩（四周空气）→ 快速预冷
+                //   · 落底后顶面/侧面接触空气 → 先结壳；被包裹内核慢冷、高温持久
+                //   · 低处地热平衡>300 → 永不凝固保持熔融；高地热消失 → 自然冷却凝固
+                const lavaEq = MaterialDatabase.lavaEquilibrium(y, grid.height);
+                newTemp = Math.max(lavaEq, pixel.temperature - def.coolingRate * this.lavaExposure(grid, x, y));
+            } else {
+                // 水蒸气等仍用均匀慢冷，避免异常
+                newTemp = Math.max(ambient, pixel.temperature - def.coolingRate);
+            }
         } else {
             let flux = 0;
             const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
@@ -188,8 +198,9 @@ export class InteractionSystem {
             if (def.coolingRate <= 0 && pixel.materialType !== MaterialType.Lava) {
                 newTemp = Math.max(newTemp, def.startTemperature);
             }
-            // 在仅处理活跃像素的优化模式下，直接给相邻非空气材料按温差传热，保证蔓延
-            this.transferToNeighbors(grid, x, y, def.startTemperature);
+            // 在仅处理活跃像素的优化模式下，直接给相邻非空气材料按温差传热，保证蔓延。
+            // 用熔岩当前温度而非固定起始温度，降温后传热自然减弱，避免“僵尸高温”一直蒸发水
+            this.transferToNeighbors(grid, x, y, pixel.temperature);
         }
         // 冷源：维持低温冻结邻水；一旦被加热超过环境则交还给融化逻辑
         if (def.isColdSource && newTemp <= ambient) {
@@ -197,6 +208,54 @@ export class InteractionSystem {
         }
 
         pixel.temperature = newTemp;
+
+        // ③ 熔岩按当前温度染色：760°C 亮黄 → 300°C 暗红，让冷却过程可见。
+        // 变石头时 setMaterial(Stone) 会重置为石头色，不影响凝固表现。
+        if (pixel.materialType === MaterialType.Lava) {
+            const t = Math.min(1, Math.max(0, (pixel.temperature - 300) / (760 - 300)));
+            const hot  = new Color(255, 205, 70, 255); // 高温亮黄白
+            const mid  = new Color(255, 90, 25, 255);  // 中温橙红
+            const cold = new Color(140, 28, 16, 255);  // 低温暗红
+            pixel.color = t > 0.5
+                ? this.lerpColor(mid, hot, (t - 0.5) * 2)
+                : this.lerpColor(cold, mid, t * 2);
+        }
+
+        // ① 修复活跃剔除：仍在冷却/传热的材料主动维持自身下一帧活跃。
+        // 否则蒸干周围水后失去非空气邻居，transferToNeighbors 不再唤醒它，
+        // stepCell 停跑、温度冻结，熔岩永远到不了 <300°C 的凝固阈值。
+        // 冷却/传热结束后（石头 coolingRate=0 且非热源）不再自激活，活跃自然消退。
+        if (def.coolingRate > 0 || def.isHeatSource) {
+            grid.markNextActiveCell(x, y);
+        }
+    }
+
+    /**
+     * 熔岩"距表面深度"冷却系数：实现自上而下的冷却前沿。
+     *  - 沿 4 个方向分别数"要走几格熔岩才碰到非熔岩(空气/已凝固石头)"，取最小值 = 暴露深度 depth。
+     *    depth=0 表示直接贴边(表层)；越大越被包裹。
+     *  - 表层最快、随深度指数衰减；深层几乎保温、保持高温。
+     *  - 表层凝固成石头后下一层 depth 变 0，冷却前沿逐层向下推进。
+     *  - 下落中的熔岩四周多空气 → depth 多为 0/1，自然预冷。
+     */
+    private lavaExposure(grid: PixelGrid, x: number, y: number): number {
+        const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+        let depth = 99;
+        const MAX_SCAN = 16; // 扫描上限，超深池按"无限深"处理（全保温）
+        for (const [dx, dy] of dirs) {
+            let d = 0;
+            let cx = x + dx, cy = y + dy;
+            while (d < MAX_SCAN && grid.inBounds(cx, cy)) {
+                const c = grid.getCell(cx, cy);
+                if (!c || c.materialType !== MaterialType.Lava) break; // 碰到空气/石头 = 边界
+                d++; cx += dx; cy += dy;
+            }
+            if (d < depth) depth = d;
+        }
+        // 表层倍率与衰减均为可调旋钮：
+        const SURFACE_BOOST = 8.0;  // 表层冷却倍率（越大表层凝固越快）
+        const FALLOFF = 0.5;        // 每深一层的衰减（越大次表层/深层也参与冷却，壳层更厚实）
+        return Math.max(0.06, SURFACE_BOOST * Math.pow(FALLOFF, depth));
     }
 
     /** 热源向相邻非空气材料按温差直接传热（非固定喷发），用于优化模式下的稳定蔓延 */
