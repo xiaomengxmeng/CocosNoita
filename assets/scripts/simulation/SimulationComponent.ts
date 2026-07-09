@@ -5,7 +5,7 @@ import {
 } from "cc";
 import { PixelSimulation } from "./PixelSimulation";
 import { PixelRenderer } from "./PixelRenderer";
-import { MaterialDatabase, MaterialDefinition } from "./MaterialDatabase";
+import { MaterialDatabase, MaterialDefinition, SEASON_NAMES } from "./MaterialDatabase";
 import { MaterialType } from "./MaterialType";
 import { PixelSimulationMode } from "./PixelSimulationMode";
 
@@ -56,6 +56,8 @@ export class SimulationComponent extends Component {
         MaterialType.Sand, MaterialType.Water, MaterialType.Wood, MaterialType.Stone,
         MaterialType.Fire, MaterialType.Lava, MaterialType.Poison, MaterialType.Ice,
         MaterialType.Smoke, MaterialType.Steam, MaterialType.Debris,
+        MaterialType.Oil, MaterialType.Acid, MaterialType.Gunpowder, MaterialType.Plant,
+        MaterialType.Snow, MaterialType.Cloud, MaterialType.Rain, MaterialType.Hail, MaterialType.Wind,
     ];
 
     private sim!: PixelSimulation;
@@ -66,6 +68,8 @@ export class SimulationComponent extends Component {
     private lastPaintPos: Vec2 | null = null;
     private paintButton: number = EventMouse.BUTTON_LEFT;
     private paletteCells: Map<MaterialType, Node> = new Map();
+    /** 季节切换按钮（显示当前季节名，点击切下一季） */
+    private seasonLabel: Label | null = null;
 
     onLoad(): void {
         this.sim = new PixelSimulation(this.gridWidth, this.gridHeight, this.simMode);
@@ -105,6 +109,7 @@ export class SimulationComponent extends Component {
         // 整体上移模拟区，给底部调色板留空间，避免遮挡边界与误触
         this.node.setPosition(0, 24, 0);
         this.buildPalette();
+        this.buildSeasonButton();
         this.selectMaterial(this.paintMaterial);
     }
 
@@ -235,8 +240,65 @@ export class SimulationComponent extends Component {
 
     private updateHud(): void {
         const def = MaterialDatabase.get(this.paintMaterial);
-        if (this.hudLabel) this.hudLabel.string = `当前: ${def.displayName}`;
+        const seasonName = SEASON_NAMES[MaterialDatabase.currentSeasonValue];
+        if (this.hudLabel) this.hudLabel.string = `当前: ${def.displayName} | 季节: ${seasonName}`;
         if (this.hudSwatch) this.hudSwatch.color = this.toColor(def);
+    }
+
+    // ========== 季节切换按钮 ==========
+
+    /** 构建季节切换按钮：放到画布上边框之外的顶部（与底部调色板对称），点击循环切换，热键 F 亦可 */
+    private buildSeasonButton(): void {
+        const H = this.gridHeight * this.pixelScale * PixelRenderer.SUB;
+        const btnW = 112, btnH = 36;
+        const node = new Node("SeasonButton");
+        node.parent = this.node.parent; // 挂到屏幕根，置于画布外
+        // 画布顶部上边界（父空间）= 模拟节点 y + 半个画布高；按钮置于其上方，不与玩法区重叠
+        const topEdge = this.node.position.y + H / 2;
+        node.setPosition(0, topEdge + btnH / 2 + 12, 10);
+
+        const ui = node.addComponent(UITransform);
+        ui.setContentSize(btnW, btnH);
+
+        const g = node.addComponent(Graphics);
+        g.fillColor = new Color(28, 40, 60, 230);
+        g.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
+        g.lineWidth = 2;
+        g.strokeColor = new Color(120, 180, 240, 255);
+        g.rect(-btnW / 2, -btnH / 2, btnW, btnH);
+        g.stroke();
+
+        const labelNode = new Node("seasonLabel");
+        labelNode.parent = node;
+        const lui = labelNode.addComponent(UITransform);
+        lui.setContentSize(btnW, btnH);
+        const label = labelNode.addComponent(Label);
+        label.fontSize = 22;
+        label.lineHeight = label.fontSize;
+        label.horizontalAlign = Label.HorizontalAlign.CENTER;
+        label.verticalAlign = Label.VerticalAlign.CENTER;
+        label.color = new Color(255, 255, 255, 255);
+        labelNode.setPosition(0, 0, 1);
+
+        node.on(Node.EventType.MOUSE_DOWN, () => this.cycleSeason(), this);
+        node.on(Node.EventType.TOUCH_START, () => this.cycleSeason(), this);
+
+        this.seasonLabel = label;
+        this.refreshSeasonButton();
+    }
+
+    /** 切换季节并刷新按钮文字与 HUD */
+    private cycleSeason(): void {
+        MaterialDatabase.cycleSeason();
+        this.refreshSeasonButton();
+        this.updateHud();
+    }
+
+    /** 刷新季节按钮上显示的季节名 */
+    private refreshSeasonButton(): void {
+        if (this.seasonLabel) {
+            this.seasonLabel.string = `季节:${SEASON_NAMES[MaterialDatabase.currentSeasonValue]}`;
+        }
     }
 
     /** 在模拟区边缘画一圈矩形边框 */
@@ -265,6 +327,7 @@ export class SimulationComponent extends Component {
         else if (code === KeyCode.DIGIT_0) idx = 9;
         else if (code === KeyCode.KEY_Q) { this.cyclePalette(-1); return; }
         else if (code === KeyCode.KEY_E) { this.cyclePalette(1); return; }
+        else if (code === KeyCode.KEY_F) { this.cycleSeason(); return; }
         if (idx >= 0 && idx < this.palette.length) this.selectMaterial(this.palette[idx]);
     }
 
@@ -301,6 +364,12 @@ export class SimulationComponent extends Component {
             this.sim.ignite(gx, gy, this.igniteRadius);
         } else if (this.shiftDown) {
             this.sim.explode(gx, gy, this.explodeRadius);
+        } else if (this.paintMaterial === MaterialType.Cloud) {
+            // 画云：生成一朵有形状的云（整体实体，约 30 像素，整团行动）
+            this.sim.spawnCloud(gx, gy);
+        } else if (this.paintMaterial === MaterialType.Plant) {
+            // 画植物：生成一株有形状的植物（整体实体，约 16 像素，整株行动）
+            this.sim.spawnPlant(gx, gy);
         } else {
             this.sim.spawn(gx, gy, this.paintMaterial, this.brushAmount, this.brushRadius);
         }

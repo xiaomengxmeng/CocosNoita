@@ -1,10 +1,10 @@
-import { MaterialDatabase } from "./MaterialDatabase";
 import { MaterialType } from "./MaterialType";
 import { MovementSystem } from "./MovementSystem";
 import { InteractionSystem } from "./InteractionSystem";
 import { PixelGrid } from "./PixelGrid";
 import { PixelSimulationMode } from "./PixelSimulationMode";
 import { PixelSimulationStats } from "./PixelSimulationStats";
+import { EntitySystem } from "./EntitySystem";
 
 /**
  * 像素模拟协调器
@@ -38,8 +38,9 @@ export class PixelSimulation {
         this.grid.beginSimulationStep();
         this.grid.clearUpdatedFlags(this.mode);
 
-        // 固定顺序：先移动，后相互作用
+        // 固定顺序：先移动，后实体(整团云/植物)，再相互作用
         this.movement.step(this.grid, this.mode, this.maxPixelsPerStep);
+        EntitySystem.instance.step(this.grid);
         this.interaction.step(this.grid, this.mode, this.maxPixelsPerStep);
 
         this.grid.endSimulationStep(this.mode);
@@ -66,6 +67,10 @@ export class PixelSimulation {
     public paint(x: number, y: number, radius: number, type: MaterialType): void {
         this.grid.paintCircle(x, y, radius, type);
     }
+    /** 笔刷盖出紧凑色块（count 个离圆心最近的像素，成团而非散点），画云/植物用 */
+    public paintBlob(x: number, y: number, type: MaterialType, count: number): number {
+        return this.grid.paintBlob(x, y, type, count);
+    }
     public ignite(x: number, y: number, radius: number): number {
         return this.grid.igniteCircle(x, y, radius);
     }
@@ -74,6 +79,15 @@ export class PixelSimulation {
     }
     public destroy(x: number, y: number, radius: number): number {
         return this.grid.destroyCircle(x, y, radius);
+    }
+
+    /** 生成一朵有形状的云（整体实体） */
+    public spawnCloud(x: number, y: number): void {
+        EntitySystem.instance.spawnBlob(this.grid, MaterialType.Cloud, x, y, false);
+    }
+    /** 生成一株有形状的植物（整体实体） */
+    public spawnPlant(x: number, y: number): void {
+        EntitySystem.instance.spawnBlob(this.grid, MaterialType.Plant, x, y, false);
     }
 
     /** 获取性能统计（透传给网格） */

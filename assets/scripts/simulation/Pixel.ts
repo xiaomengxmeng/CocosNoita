@@ -31,6 +31,10 @@ export interface Pixel{
     isPlayerSpell:boolean;
     /** 每像素移动概率覆盖（-1 = 使用材料定义；木头燃烧火焰设为低值以缓慢上升） */
     moveProbability:number;
+    /** 降水预算：云剩余可降水份数；-1 表示不限（如非云材料）。用尽(0)后不再下 */
+    precipBudget:number;
+    /** 实体分组 ID：0=未分组；>0 表示属于某个整体实体(云团/植物)，由 EntitySystem 统一驱动 */
+    groupId:number;
 }
 export namespace Pixel{
     //从材料类型创建像素
@@ -49,7 +53,9 @@ export namespace Pixel{
             decayMaterial: MaterialType.Air,
             isCreatureBody: false,
             isPlayerSpell: false,
-            moveProbability: -1
+            moveProbability: -1,
+            precipBudget: -1,
+            groupId: 0
         }
     }
 }

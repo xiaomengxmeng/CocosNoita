@@ -1,5 +1,6 @@
 import { Color } from "cc";
 import { MaterialDatabase, MaterialDefinition } from "./MaterialDatabase";
+import { ReactionCondition, ReactionContext } from "./Reaction";
 import { MaterialType } from "./MaterialType";
 import { Pixel } from "./Pixel";
 import { PixelGrid } from "./PixelGrid";
@@ -75,14 +76,6 @@ export class InteractionSystem {
 
         const def = MaterialDatabase.get(pixel.materialType);
 
-        // 0) 灭火：火被水或冰直接浇灭 → 立即变烟
-        if (pixel.materialType === MaterialType.Fire &&
-            this.hasNeighborOfType(grid, x, y, [MaterialType.Water, MaterialType.Ice])) {
-            grid.setMaterial(x, y, MaterialType.Smoke);
-            grid.markChangedAt(x, y);
-            return;
-        }
-
         // 1) 寿命衰减：烟、火、碎片等会随时间消失
         if (def.consumesLifetime) {
             pixel.lifetime -= def.lifetimeDecay;
@@ -104,41 +97,18 @@ export class InteractionSystem {
             }
         }
 
-        // 3a) 水沸腾蒸发（>100°C → 水蒸气）
-        if (pixel.materialType === MaterialType.Water && pixel.temperature >= 100) {
-            grid.setMaterial(x, y, MaterialType.Steam);
-            grid.markChangedAt(x, y);
-            return;
+        // 4) 数据驱动反应引擎：遍历本格材料定义的 reactions，命中条件即执行效果。
+        //    effect 返回 true 表示本格已变/已清，立即终止（等效原 stepCell 的 return）。
+        if (def.reactions) {
+            const ctx = this.makeReactionContext(grid, x, y, pixel, def);
+            for (const r of def.reactions) {
+                if (this.matches(r.when, pixel, grid, x, y)) {
+                    if (r.effect(ctx) === true) return;
+                }
+            }
         }
 
-        // 3c) 水蒸气冷却冷凝（<100°C → 水，重新落下，形成水循环）
-        if (pixel.materialType === MaterialType.Steam && pixel.temperature < 100) {
-            grid.setMaterial(x, y, MaterialType.Water);
-            grid.markChangedAt(x, y);
-            return;
-        }
-
-        // 3b) 熔岩冷却凝固（<300°C → 石头）
-        if (pixel.materialType === MaterialType.Lava && pixel.temperature < 300) {
-            grid.setMaterial(x, y, MaterialType.Stone);
-            grid.markChangedAt(x, y);
-            return;
-        }
-
-        // 4) 冻结：水温 ≤ 0 结冰
-        if (pixel.materialType === MaterialType.Water && pixel.temperature <= 0) {
-            this.freezeToIce(grid, x, y);
-            return;
-        }
-        // 4b) 融化：冰被加热到 0°C 以上融化为水（与冻结阈值 0°C 统一，由高度温度场驱动）
-        if (pixel.materialType === MaterialType.Ice && pixel.temperature > 0) {
-            this.meltToWater(grid, x, y);
-            return;
-        }
-
-        // 5) 温度回落与环境散热已由 conductHeat 内的传导 + 牛顿冷却统一处理
-
-        // 6) 易挥发材料随寿命染色（火临终变暗 / 烟淡出）
+        // 5) 易挥发材料随寿命染色（火临终变暗 / 烟淡出）
         this.tintVolatilePixel(pixel, def);
     }
 
@@ -154,7 +124,8 @@ export class InteractionSystem {
 
     /** 统一热传导：所有材料按与邻格、环境的温差交换热量（高→低，符合现实）
      *  - 热源（火/熔岩）维持自身高温，持续向外传热
-     *  - 冷源（冰）维持自身低温冻结邻水，被加热到环境以上则交还融化逻辑
+     *  - 冰为普通可导热固体：冷季靠扩散把冷从上往下传，暖季被环境回温加热后自然融化
+     *  - 隔热：被水/冰/固体包裹的材料不再被环境强行拉冷，只与邻格热扩散平衡（深湖不冻透）
      *  - 空气作为真实介质参与传导，形成热/冷气泡
      */
     private conductHeat(grid: PixelGrid, x: number, y: number, def: MaterialDefinition): void {
@@ -179,6 +150,7 @@ export class InteractionSystem {
             }
         } else {
             let flux = 0;
+            let exposedToAir = false;
             const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
             for (const [dx, dy] of dirs) {
                 const nx = x + dx;
@@ -187,10 +159,15 @@ export class InteractionSystem {
                 const n = grid.getCell(nx, ny);
                 if (!n) continue;
                 flux += n.temperature - pixel.temperature;
+                if (MaterialDatabase.isAir(MaterialDatabase.get(n.materialType))) exposedToAir = true;
             }
+            // 隔热：只有本格 4 邻里有空气（暴露在空气中）时才向环境温回落。
+            // 被水/冰/固体包裹的水不再被环境强行拉冷，只靠与邻格热扩散平衡，
+            // 因此深湖维持相对暖、只在表层附近结冰，符合真实分层。
+            const relax = exposedToAir ? InteractionSystem.AMBIENT_RELAX : 0;
             newTemp = pixel.temperature
                 + InteractionSystem.THERMAL_DIFFUSION * flux
-                + InteractionSystem.AMBIENT_RELAX * (ambient - pixel.temperature);
+                + relax * (ambient - pixel.temperature);
         }
 
         // 热源：火钳制回起始高温；熔岩允许自然冷却（已由 coolingRate 处理）
@@ -201,10 +178,6 @@ export class InteractionSystem {
             // 在仅处理活跃像素的优化模式下，直接给相邻非空气材料按温差传热，保证蔓延。
             // 用熔岩当前温度而非固定起始温度，降温后传热自然减弱，避免“僵尸高温”一直蒸发水
             this.transferToNeighbors(grid, x, y, pixel.temperature);
-        }
-        // 冷源：维持低温冻结邻水；一旦被加热超过环境则交还给融化逻辑
-        if (def.isColdSource && newTemp <= ambient) {
-            newTemp = Math.max(newTemp, def.startTemperature);
         }
 
         pixel.temperature = newTemp;
@@ -276,33 +249,63 @@ export class InteractionSystem {
         }
     }
 
-    /** 水结冰 */
-    private freezeToIce(grid: PixelGrid, x: number, y: number): void {
-        grid.setMaterial(x, y, MaterialType.Ice);
-        const p = grid.getCell(x, y);
-        if (p) p.updatedThisFrame = true;
-        grid.markChangedAt(x, y);
-    }
-
-    /** 冰融化 */
-    private meltToWater(grid: PixelGrid, x: number, y: number): void {
-        grid.setMaterial(x, y, MaterialType.Water);
-        const p = grid.getCell(x, y);
-        if (p) p.updatedThisFrame = true;
-        grid.markChangedAt(x, y);
-    }
-
-    /** 邻格是否包含指定类型之一 */
-    private hasNeighborOfType(grid: PixelGrid, x: number, y: number, types: MaterialType[]): boolean {
-        const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
-        for (const [dx, dy] of dirs) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (!grid.inBounds(nx, ny)) continue;
-            const neighbor = grid.getCell(nx, ny);
-            if (neighbor && types.indexOf(neighbor.materialType) >= 0) return true;
+    /** 判断反应触发条件是否全部满足 */
+    private matches(when: ReactionCondition, pixel: Pixel, grid: PixelGrid, x: number, y: number): boolean {
+        if (when.tempGte !== undefined && !(pixel.temperature >= when.tempGte)) return false;
+        if (when.tempGt !== undefined && !(pixel.temperature > when.tempGt)) return false;
+        if (when.tempLte !== undefined && !(pixel.temperature <= when.tempLte)) return false;
+        if (when.tempLt !== undefined && !(pixel.temperature < when.tempLt)) return false;
+        if (when.lifetimeLte !== undefined && !(pixel.lifetime <= when.lifetimeLte)) return false;
+        // 高空判定：网格顶部约 40% 视为高空（高度归一化 t∈[0,1]，t≥0.6 即顶部 40%）
+        if (when.highAltitude !== undefined) {
+            const t = grid.height <= 1 ? 0 : y / (grid.height - 1);
+            const isHigh = t >= 0.6;
+            if (isHigh !== when.highAltitude) return false;
         }
-        return false;
+        // 季节限定：当前季节在 seasonIn 列表内才触发
+        if (when.seasonIn !== undefined) {
+            if (when.seasonIn.indexOf(MaterialDatabase.currentSeasonValue) < 0) return false;
+        }
+        if (when.hasNeighborOf !== undefined) {
+            const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+            let found = false;
+            for (const [dx, dy] of dirs) {
+                const n = grid.getCell(x + dx, y + dy);
+                if (n && when.hasNeighborOf.indexOf(n.materialType) >= 0) { found = true; break; }
+            }
+            if (!found) return false;
+        }
+        // 正上方 (x, y+1) 材料判定（用于表层/冰下区分）。越界视作空气（暴露）。
+        if (when.topIs !== undefined) {
+            const up = grid.getCell(x, y + 1);
+            const upType = up ? up.materialType : MaterialType.Air;
+            if (when.topIs.indexOf(upType) < 0) return false;
+        }
+        return true;
+    }
+
+    /** 构造反应上下文，封装本格/邻格操作，使 effect 不直接依赖 grid 内部 API */
+    private makeReactionContext(grid: PixelGrid, x: number, y: number, pixel: Pixel, def: MaterialDefinition): ReactionContext {
+        const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+        return {
+            grid, x, y, pixel, def, season: MaterialDatabase.currentSeasonValue,
+            neighbors: () => {
+                const result: { x: number; y: number; pixel: Pixel | null }[] = [];
+                for (const [dx, dy] of dirs) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    result.push({ x: nx, y: ny, pixel: grid.getCell(nx, ny) });
+                }
+                return result;
+            },
+            setSelf: (type: MaterialType) => { grid.setMaterial(x, y, type); },
+            setNeighbor: (nx: number, ny: number, type: MaterialType) => { grid.setMaterial(nx, ny, type); },
+            spawn: (type: MaterialType, sx: number, sy: number) => {
+                grid.setMaterial(sx, sy, type);
+                grid.markNextActiveCell(sx, sy);
+            },
+            explode: (radius: number) => { grid.explodeCircle(x, y, radius); },
+        };
     }
 
     /** 点燃：把当前格子替换为一个燃烧的火像素（保持高温） */

@@ -25,6 +25,24 @@ export enum MaterialType {
     Debris = 11,
     /** 水蒸气 */
     Steam = 12,
+    /** 酸 */
+    Acid = 13,
+    /** 油 */
+    Oil = 14,
+    /** 火药 */
+    Gunpowder = 15,
+    /** 植物 */
+    Plant = 16,
+    /** 雪 */
+    Snow = 17,
+    /** 云 */
+    Cloud = 18,
+    /** 雨 */
+    Rain = 19,
+    /** 冰雹 */
+    Hail = 20,
+    /** 风 */
+    Wind = 21,
 }
 export enum PixelMovementMode{
     Static=0,

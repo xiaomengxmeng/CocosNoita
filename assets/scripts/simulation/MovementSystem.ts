@@ -1,4 +1,5 @@
 import { MaterialDatabase, MaterialDefinition } from "./MaterialDatabase";
+import { Pixel } from "./Pixel";
 import { MaterialType, PixelMovementMode } from "./MaterialType";
 import { PixelGrid } from "./PixelGrid";
 import { PixelSimulationMode } from "./PixelSimulationMode";
@@ -9,12 +10,31 @@ import { PixelSimulationMode } from "./PixelSimulationMode";
  */
 
 export class MovementSystem {
+    /** 阵风周期计数器：每帧 +1，驱动全局阵风信号，使风一阵阵来 */
+    private static gustTick = 0;
+    /** 当前帧的阵风强度快照（0..1），供渲染器判断风是否静止 */
+    private static currentGust = 0;
+    /** 风是否处于静风期（与 stepCell 判定一致），供渲染器让静止的风看起来像空气 */
+    public static isWindCalm(): boolean {
+        return MovementSystem.currentGust <= 0.03;
+    }
+    /** 当前帧阵风强度（0..1），供 EntitySystem 让云随风水平漂移 */
+    public static getGust(): number {
+        return MovementSystem.currentGust;
+    }
     /**随机源 用于打散扫描偏向和减少可见条纹 */
     private rand(): number {
         return Math.random();
     }
     private randInt(min: number, max: number): number {
         return Math.floor(Math.random() * (max - min + 1) + min);
+    }
+    /** 全局阵风信号：返回 0..1，正弦半波——正半周刮风、负半周静风，使风一阵阵来 */
+    private gustFactor(): number {
+        const PERIOD = 420; // 一个完整阵风周期约 420 帧（≈7 秒 @60fps）
+        const phase = (MovementSystem.gustTick % PERIOD) / PERIOD;
+        const s = Math.sin(phase * Math.PI * 2); // -1..1
+        return s > 0 ? s : 0; // 仅正半周刮风，负半周静风
     }
     /**
      * 推进移动
@@ -23,6 +43,8 @@ export class MovementSystem {
      * @param maxPixelsPerStep 每步最大像素数
       */
     public step(grid: PixelGrid, mode: PixelSimulationMode, maxPixelsPerStep: number): void {
+        MovementSystem.gustTick++;
+        MovementSystem.currentGust = this.gustFactor();
         if (mode === PixelSimulationMode.ActivePixels) {
             this.stepActivePixels(grid, maxPixelsPerStep);
         } else if (mode === PixelSimulationMode.ChunkBased) {
@@ -104,13 +126,25 @@ export class MovementSystem {
             return true;
         }
 
+        // 分组云由 EntitySystem 整团位移，跳过单像素漂移（保护刚性整体不被逐个顶开）
+        if (pixel.groupId !== 0 && pixel.materialType === MaterialType.Cloud) {
+            pixel.updatedThisFrame = true;
+            return true;
+        }
+
         if (pixel.updatedThisFrame) {
             return true;
         }
 
         const definition = MaterialDatabase.get(pixel.materialType);
         // 每像素移动概率覆盖（木头火焰被设为低值以缓慢上升；其余用材料定义）
-        const moveProb = pixel.moveProbability >= 0 ? pixel.moveProbability : definition.moveProbability;
+        let moveProb = pixel.moveProbability >= 0 ? pixel.moveProbability : definition.moveProbability;
+        // 阵风门控：风（Gas）本身只在刮风期流动，静风期停住
+        if (pixel.materialType === MaterialType.Wind) {
+            const g = this.gustFactor();
+            if (g <= 0.03) { pixel.updatedThisFrame = true; return true; } // 静风：风停住
+            moveProb = Math.max(0.12, moveProb * g);
+        }
         if (definition.movementMode === 0 /* Static */ || this.rand() > moveProb) {
             pixel.updatedThisFrame = true;
             return true;
@@ -120,6 +154,11 @@ export class MovementSystem {
         const baseDir = pixel.flowDirection !== 0
             ? pixel.flowDirection
             : (((x + y) & 1) === 0 ? 1 : -1);
+
+        // 风：粉末(雪/沙等)邻格有风时，被吹向风的水平流向（横向飘）
+        if (definition.movementMode === PixelMovementMode.Powder && this.tryWindPush(grid, x, y, definition)) {
+            return true;
+        }
 
         if (definition.canMoveVertical && this.tryMove(grid, x, y, 0, definition.verticalDirection, definition)) {
             return true;
@@ -143,6 +182,49 @@ export class MovementSystem {
         pixel.updatedThisFrame = true;
         return true;
     }
+    /**
+     * 风推动：粉末(雪/沙等)邻格有风时，被吹向风的水平流向。
+     *  - 找到相邻的风格，取风向(flowDirection)；目标格为空气则落入，为风则与其交换，形成同向横向飘移。
+     *  - 仅作用 Powder，避免影响液体/气体。
+     */
+    private tryWindPush(grid: PixelGrid, x: number, y: number, definition: MaterialDefinition): boolean {
+        const left = grid.getCell(x - 1, y);
+        const right = grid.getCell(x + 1, y);
+        let wind: Pixel | null = null;
+        if (left && left.materialType === MaterialType.Wind) wind = left;
+        else if (right && right.materialType === MaterialType.Wind) wind = right;
+        if (!wind) return false;
+
+        // 阵风门控：静风期不吹粉末；阵风越强越可能吹动，形成一阵阵横飘
+        const g = this.gustFactor();
+        if (g <= 0.03) return false;
+        if (this.rand() > g) return false;
+
+        const dir = wind.flowDirection !== 0 ? wind.flowDirection : (right ? 1 : -1);
+        const nx = x + dir;
+        if (!grid.inBounds(nx, y)) return false;
+        const target = grid.getCell(nx, y);
+        if (!target) return false;
+
+        const source = grid.getCell(x, y)!;
+        if (target.materialType === MaterialType.Wind) {
+            // 与风交换：粉末前进一格，风退到原位置，形成同向飘移
+            grid.setCell(nx, y, source);
+            grid.setCell(x, y, target);
+            source.updatedThisFrame = true;
+            target.updatedThisFrame = true;
+            return true;
+        }
+        if (MaterialDatabase.isAir(MaterialDatabase.get(target.materialType))) {
+            source.updatedThisFrame = true;
+            grid.setCell(nx, y, source);
+            grid.setCell(x, y, MaterialDatabase.createPixel(MaterialType.Air));
+            grid.setMaterial(x, y, MaterialType.Air);
+            return true;
+        }
+        return false;
+    }
+
     /**
      * 尝试水平扩散
      * @param grid 像素网格

@@ -786,4 +786,64 @@ export class PixelGrid {
             this.setMaterial(x, y, materialType);
         });
     }
+    /**
+     * paintBlob
+     * 笔刷盖出紧凑色块：填充离圆心最近的 count 个可生成格（优先中心），形成实心团而非散点。
+     * 画云(8 像素)/画植物(6 像素)等需要成团而非散点时使用。
+     */
+    public paintBlob(centerX: number, centerY: number, materialType: MaterialType, count: number): number {
+        const safeCount = Math.max(1, count);
+        const radius = Math.max(PixelGrid.MIN_RADIUS, Math.ceil(Math.sqrt(safeCount / Math.PI)) + 1);
+        const candidates: { x: number; y: number; d: number }[] = [];
+        for (let y = centerY - radius; y <= centerY + radius; y++) {
+            for (let x = centerX - radius; x <= centerX + radius; x++) {
+                if (!this.inBounds(x, y)) continue;
+                if (!this.canSpawnInto(x, y, materialType)) continue;
+                const dx = x - centerX;
+                const dy = y - centerY;
+                candidates.push({ x, y, d: dx * dx + dy * dy });
+            }
+        }
+        candidates.sort((a, b) => a.d - b.d);
+        let placed = 0;
+        for (let i = 0; i < candidates.length && placed < safeCount; i++) {
+            this.setMaterial(candidates[i].x, candidates[i].y, materialType);
+            placed++;
+        }
+        if (placed > 0) {
+            this.markActiveArea(centerX, centerY, radius + 2);
+        }
+        return placed;
+    }
+    /**
+     * paintTemplate
+     * 按形状模板「盖章」生成整体对象（云/植物）。模板是以 (0,0) 居中、值为 0/1 的掩码；
+     * 仅落在可生成格上，每个落点像素打上 groupId（归入同一实体），返回实际落点数。
+     */
+    public paintTemplate(centerX: number, centerY: number, materialType: MaterialType,
+        template: number[][], groupId: number): number {
+        const h = template.length;
+        if (h === 0) return 0;
+        const w = template[0].length;
+        const offX = Math.floor(w / 2);
+        const offY = Math.floor(h / 2);
+        let placed = 0;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                if (!template[r][c]) continue;
+                const x = centerX + c - offX;
+                const y = centerY + r - offY;
+                if (!this.canSpawnInto(x, y, materialType)) continue;
+                this.setMaterial(x, y, materialType);
+                const p = this.cells[x][y];
+                if (p) p.groupId = groupId;
+                this.markChanged(x, y);
+                placed++;
+            }
+        }
+        if (placed > 0) {
+            this.markActiveArea(centerX, centerY, Math.max(w, h));
+        }
+        return placed;
+    }
 }

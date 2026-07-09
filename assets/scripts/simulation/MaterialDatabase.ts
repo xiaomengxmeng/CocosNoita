@@ -2,6 +2,29 @@ import { Color } from "cc";
 import { MaterialType, PixelMovementMode } from "./MaterialType";
 import { Pixel } from "./Pixel";
 import { PixelPool } from "./PixelPool";
+import { Effects, Reaction } from "./Reaction";
+
+/** 季节枚举：控制环境基础温度场（每季独立的底部/顶部温度） */
+export enum Season {
+    Spring = 0, // 春
+    Summer = 1, // 夏
+    Autumn = 2, // 秋
+    Winter = 3, // 冬
+}
+
+/** 季节中文名（顺序对应 Season 枚举值） */
+export const SEASON_NAMES = ["春", "夏", "秋", "冬"];
+
+/** 每季环境温场（底=低处热，顶=高处冷），单位 °C */
+export const SEASON_PROFILE: Record<Season, { bottom: number; top: number }> = {
+    [Season.Spring]: { bottom: 34, top: 3 },
+    [Season.Summer]: { bottom: 55, top: 14 },
+    [Season.Autumn]: { bottom: 38, top: -1 },
+    [Season.Winter]: { bottom: 18, top: -50 },
+};
+
+/** 季节循环顺序（夏→秋→冬→春→夏），开局默认夏 */
+export const SEASON_CYCLE: Season[] = [Season.Summer, Season.Autumn, Season.Winter, Season.Spring];
 
 /** 材料定义接口 - 对应 Unity 的 readonly struct */
 export interface MaterialDefinition {
@@ -17,6 +40,8 @@ export interface MaterialDefinition {
     startTemperature: number;
     /** 初始生命周期 */
     startLifetime: number;
+    /** 初始降水预算：云可用降水份数；-1 表示不限（默认）。用尽(0)后云不再下雪/雨 */
+    startPrecip: number;
     /** 移动模式 */
     movementMode: PixelMovementMode;
     /** 垂直方向 */
@@ -69,6 +94,8 @@ export interface MaterialDefinition {
     burnRise: boolean;
     /** 指定缓慢冷却速率（°C/帧，>0 时跳过猛烈的扩散/牛顿冷却，用于熔岩、水蒸气） */
     coolingRate: number;
+    /** 数据驱动反应列表：替代原 stepCell 中的硬编码 if 分支（火灭/水↔蒸汽/熔岩→石/水↔冰 + 新元素） */
+    reactions?: Reaction[];
 }
 
 
@@ -79,11 +106,9 @@ export class MaterialDatabase {
     private static initialized = false;
     private static readonly AmbientTemperature: number = 20;
 
-    // ===== 高度温度场（低处热 / 高处冷）=====
-    /** 低处(y=0)环境温度：热低地 */
-    private static readonly TEMP_BOTTOM: number = 45;
-    /** 高处(y=H-1)环境温度：极寒峰顶 */
-    private static readonly TEMP_TOP: number = -20;
+    // ===== 季节与环境温度场 =====
+    /** 当前季节：默认夏（开局不会莫名结冰，切到冬才看到冰） */
+    private static currentSeason: Season = Season.Summer;
     /** 深处地热温度：仅最底部深坑略高于凝固阈值，使最深处熔岩保持熔融、不凝固 */
     private static readonly GEOTHERMAL_BOTTOM: number = 360;
     /** 地热影响高度比例：仅最底部约 12% 高度有地热，其余高度熔岩正常冷却凝固 */
@@ -95,6 +120,7 @@ export class MaterialDatabase {
     /** 材料定义默认值（大多数材料共享的配置） */
     private static readonly DefaultDefinition: Partial<MaterialDefinition> = {
         startLifetime: 0,
+        startPrecip: -1,
         movementMode: PixelMovementMode.Static,
         verticalDirection: 0,
         canMoveVertical: false,
@@ -121,6 +147,7 @@ export class MaterialDatabase {
         burnLifetimeMax: 1,
         burnRise: true,
         coolingRate: 0,
+        reactions: [],
     };
 
     /**
@@ -160,7 +187,7 @@ export class MaterialDatabase {
     }
     public static initialize(): void {
         if (this.initialized) return;
-        this.definitions = new Array<MaterialDefinition>(13);
+        this.definitions = new Array<MaterialDefinition>(22);
 
         // 空气：可被替换、不阻挡玩家，是所有空格子的默认材料
         this.definitions[MaterialType.Air] = this.createDef(
@@ -205,6 +232,16 @@ export class MaterialDatabase {
                 lateralProbability: 0.78,
                 canBeDisplaced: true,
                 playerSpeedMultiplier: 0.55,
+                // 沸腾(≥100→蒸汽) / 高空降雪 / 表层结冰 / 冰下蔓延
+                reactions: [
+                    { when: { tempGte: 100 }, effect: Effects.transformTo(MaterialType.Steam) },
+                    // 高空降雪：冬季高空 + 冷(≤0) + 上方空气 → 变雪落下堆积（高空优先变雪）
+                    { when: { highAltitude: true, seasonIn: [Season.Winter], tempLte: 0, topIs: [MaterialType.Air] }, effect: Effects.transformTo(MaterialType.Snow) },
+                    // 表层结冰：非高空、上方是空气且温度 ≤0 才结冰（被水/冰盖住的水靠隔热保持液态）
+                    { when: { tempLte: 0, topIs: [MaterialType.Air] }, effect: Effects.transformTo(MaterialType.Ice) },
+                    // 冰下蔓延：上方是冰且温度 ≤-4 才继续向下结（冻结锋面深度由环境冷度自然决定）
+                    { when: { tempLte: -4, topIs: [MaterialType.Ice] }, effect: Effects.transformTo(MaterialType.Ice) },
+                ],
             }
         );
 
@@ -255,6 +292,10 @@ export class MaterialDatabase {
                 horizontalSearchDistance: 3,
                 moveProbability: 0.92,
                 lateralProbability: 0.86,
+                // 灭火：火遇到水/冰立即变烟
+                reactions: [
+                    { when: { hasNeighborOf: [MaterialType.Water, MaterialType.Ice] }, effect: Effects.transformTo(MaterialType.Smoke) },
+                ],
             }
         );
 
@@ -305,44 +346,44 @@ export class MaterialDatabase {
             }
         );
 
-        // 毒：中等密度液体，对玩家造成伤害
+        // 毒：稀薄液体（密度≈水，铺展更宽更快），对玩家造成伤害
         this.definitions[MaterialType.Poison] = this.createDef(
             MaterialType.Poison,
             "毒",
             new Color(72, 214, 62, 255),
-            32,
+            30,
             {
                 movementMode: PixelMovementMode.Liquid,
                 verticalDirection: -1,
                 canMoveVertical: true,
                 canMoveDiagonal: true,
                 canMoveHorizontal: true,
-                horizontalSearchDistance: 5,
+                horizontalSearchDistance: 8,
                 moveProbability: 1,
-                lateralProbability: 0.82,
+                lateralProbability: 1.0,
                 canBeDisplaced: true,
                 playerDamagePerSecond: 8,
                 playerSpeedMultiplier: 0.8,
             }
         );
 
-        // 冰：粉末材料，低温，受重力下落；密度 25 低于水 30，落入水中会停在水面（浮在水上），融化后变成水
+        // 冰：静态固体，低温冻结；落到水中不再下落，作为固定冰块存在，被火/熔岩烤热才融化成水
         this.definitions[MaterialType.Ice] = this.createDef(
             MaterialType.Ice,
             "冰",
             new Color(132, 218, 255, 255),
             25,
             {
-                movementMode: PixelMovementMode.Powder,
-                verticalDirection: -1,
-                canMoveVertical: true,
-                canMoveDiagonal: true,
-                moveProbability: 1,
-                lateralProbability: 1,
+                movementMode: PixelMovementMode.Static,
                 startTemperature: -8,
                 blocksPlayer: true,
                 burnoutMaterial: MaterialType.Water,
-                isColdSource: true,
+                // 冰不再作为特殊冷源：作为普通可导热固体，
+                // 冷季靠扩散把冷从上往下传，暖季被环境回温加热、越过 0°C 后自然融化。
+                // 融化(>0→水)
+                reactions: [
+                    { when: { tempGt: 0 }, effect: Effects.transformTo(MaterialType.Water) },
+                ],
             }
         );
 
@@ -368,6 +409,10 @@ export class MaterialDatabase {
                 igniteTemperature: 160,
                 burnoutMaterial: MaterialType.Stone,
                 coolingRate: 0.5,
+                // 凝固(<300→石头)
+                reactions: [
+                    { when: { tempLt: 300 }, effect: Effects.transformTo(MaterialType.Stone) },
+                ],
             }
         );
 
@@ -408,6 +453,205 @@ export class MaterialDatabase {
                 lateralProbability: 0.8,
                 canBeDisplaced: true,
                 coolingRate: 0.15,
+                // 高空凝华(冬季高空+冷≤0→雪) / 低处冷凝(<100→水)，形成水循环
+                reactions: [
+                    { when: { highAltitude: true, seasonIn: [Season.Winter], tempLte: 0, topIs: [MaterialType.Air] }, effect: Effects.transformTo(MaterialType.Snow) },
+                    { when: { tempLt: 100 }, effect: Effects.transformTo(MaterialType.Water) },
+                ],
+            }
+        );
+
+        // 油：低密度易燃液体，浮在水上、遇火剧烈燃烧生烟
+        this.definitions[MaterialType.Oil] = this.createDef(
+            MaterialType.Oil,
+            "油",
+            new Color(90, 60, 30, 255),
+            20,
+            {
+                movementMode: PixelMovementMode.Liquid,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 6,
+                moveProbability: 1,
+                lateralProbability: 0.78,
+                canBeDisplaced: true,
+                flammability: 0.9,
+                igniteTemperature: 110,
+                burnoutMaterial: MaterialType.Smoke,
+            }
+        );
+
+        // 酸：较重液体（毒黄），腐蚀石头/木头/沙子；按溶解量消耗自身，耗尽被中和成水
+        this.definitions[MaterialType.Acid] = this.createDef(
+            MaterialType.Acid,
+            "酸",
+            new Color(225, 210, 55, 255),
+            42,
+            {
+                movementMode: PixelMovementMode.Liquid,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 5,
+                moveProbability: 1,
+                lateralProbability: 0.82,
+                startLifetime: 300,
+                canBeDisplaced: true,
+                playerDamagePerSecond: 6,
+                reactions: [
+                    { when: {}, effect: Effects.corrode([MaterialType.Stone, MaterialType.Wood, MaterialType.Sand], 0.08, MaterialType.Air, 4, MaterialType.Water) },
+                ],
+            }
+        );
+
+        // 火药：粉末，遇火或高温爆炸（复用 grid.explodeCircle）
+        this.definitions[MaterialType.Gunpowder] = this.createDef(
+            MaterialType.Gunpowder,
+            "火药",
+            new Color(60, 56, 50, 255),
+            52,
+            {
+                movementMode: PixelMovementMode.Powder,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                moveProbability: 0.9,
+                lateralProbability: 0.6,
+                canBeDisplaced: true,
+                reactions: [
+                    { when: { hasNeighborOf: [MaterialType.Fire] }, effect: Effects.explode(5) },
+                    { when: { tempGte: 70 }, effect: Effects.explode(5) },
+                ],
+            }
+        );
+
+        // 植物：固定植被（不移动），邻水蔓延生长、可燃
+        this.definitions[MaterialType.Plant] = this.createDef(
+            MaterialType.Plant,
+            "植物",
+            new Color(40, 130, 50, 255),
+            8,
+            {
+                movementMode: PixelMovementMode.Static,
+                canBeDisplaced: true,
+                flammability: 0.5,
+                igniteTemperature: 130,
+                burnoutMaterial: MaterialType.Ash,
+                // 反应交由 EntitySystem 统一驱动（整株共享蓄能、长出新整团小苗），此处清空
+                reactions: [],
+            }
+        );
+
+        // 雪：轻质粉末，高空由水/蒸汽变来落下堆积；暖于 0°C 融化成水
+        this.definitions[MaterialType.Snow] = this.createDef(
+            MaterialType.Snow,
+            "雪",
+            new Color(240, 248, 255, 255),
+            22,
+            {
+                movementMode: PixelMovementMode.Powder,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                moveProbability: 1,
+                lateralProbability: 0.7,
+                canBeDisplaced: true,
+                startTemperature: -10,
+                // 融化(>0→水)
+                reactions: [
+                    { when: { tempGt: 0 }, effect: Effects.transformTo(MaterialType.Water) },
+                ],
+            }
+        );
+
+        // 云：高空气体，冬天(<0°C)从云底降雪、暖时(≥2°C)偶滴雨
+        this.definitions[MaterialType.Cloud] = this.createDef(
+            MaterialType.Cloud,
+            "云",
+            new Color(225, 230, 236, 200),
+            -8,
+            {
+                movementMode: PixelMovementMode.Gas,
+                verticalDirection: 1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 4,
+                moveProbability: 0.85,
+                lateralProbability: 0.9,
+                canBeDisplaced: false,
+                startTemperature: 5,
+                // 降水预算：云下完这些份后逐渐消散（变空气），形成空洞直至消失
+                startPrecip: 16,
+                // 反应交由 EntitySystem 统一驱动（整团共享充能/预算，整团位移），此处清空
+                reactions: [],
+            }
+        );
+
+        // 雨：下落液体（淡蓝），冷处(<0°C)冻成冰雹，碰到水则并入水
+        this.definitions[MaterialType.Rain] = this.createDef(
+            MaterialType.Rain,
+            "雨",
+            new Color(120, 180, 240, 230),
+            28,
+            {
+                movementMode: PixelMovementMode.Liquid,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 4,
+                moveProbability: 1,
+                lateralProbability: 0.5,
+                canBeDisplaced: true,
+                startTemperature: 8,
+                reactions: [
+                    { when: { tempLt: 0 }, effect: Effects.transformTo(MaterialType.Hail) },
+                    { when: { hasNeighborOf: [MaterialType.Water] }, effect: Effects.transformTo(MaterialType.Water) },
+                ],
+            }
+        );
+
+        // 冰雹：高密度粉末（沉过雪/水），-6°C 起步，暖于 2°C 融水（冻雨形态）
+        this.definitions[MaterialType.Hail] = this.createDef(
+            MaterialType.Hail,
+            "冰雹",
+            new Color(200, 232, 255, 255),
+            55,
+            {
+                movementMode: PixelMovementMode.Powder,
+                verticalDirection: -1,
+                canMoveVertical: true,
+                canMoveDiagonal: true,
+                moveProbability: 0.95,
+                lateralProbability: 0.4,
+                canBeDisplaced: true,
+                startTemperature: -6,
+                reactions: [
+                    { when: { tempGt: 2 }, effect: Effects.transformTo(MaterialType.Water) },
+                ],
+            }
+        );
+
+        // 风：半透明气体，沿水平流向横扫；粉末/雪邻格有风时被吹向风向（见 MovementSystem.tryWindPush）
+        this.definitions[MaterialType.Wind] = this.createDef(
+            MaterialType.Wind,
+            "风",
+            new Color(210, 220, 230, 70),
+            -30,
+            {
+                movementMode: PixelMovementMode.Gas,
+                verticalDirection: 0,
+                canMoveVertical: false,
+                canMoveDiagonal: true,
+                canMoveHorizontal: true,
+                horizontalSearchDistance: 8,
+                moveProbability: 1,
+                lateralProbability: 1,
+                canBeDisplaced: true,
             }
         );
 
@@ -426,13 +670,15 @@ export class MaterialDatabase {
     /** 创建像素 - 使用对象池复用对象*/
     public static createPixel(type: MaterialType): Pixel {
         const definition = this.get(type);
-        return this.pixelPool.acquire(
+        const pixel = this.pixelPool.acquire(
             definition.type,
             definition.density,
             definition.startTemperature,
             definition.startLifetime,
             definition.color
         );
+        pixel.precipBudget = definition.startPrecip;
+        return pixel;
     }
     /**
      * 创建一个燃烧中的像素（火），统一收口所有点火逻辑
@@ -494,11 +740,23 @@ export class MaterialDatabase {
         return height <= 1 ? 0 : y / (height - 1);
     }
 
-    /** 某高度的环境温度（空气/水/水蒸气等的冷却目标），线性插值：低处热、高处冷 */
+    /** 当前季节 */
+    public static get currentSeasonValue(): Season { return this.currentSeason; }
+    /** 切换季节（按给定枚举值直接设定） */
+    public static setSeason(s: Season): void { this.currentSeason = s; }
+    /** 循环到下一季（夏→秋→冬→春→夏），返回新季节 */
+    public static cycleSeason(): Season {
+        const i = SEASON_CYCLE.indexOf(this.currentSeason);
+        this.currentSeason = SEASON_CYCLE[(i + 1) % SEASON_CYCLE.length];
+        return this.currentSeason;
+    }
+
+    /** 某高度的环境温度（空气/水/水蒸气等的冷却目标），线性插值：低处热、高处冷。
+     *  温度场由当前季节决定（每季独立的底部/顶部温度）。 */
     public static ambientAt(y: number, height: number): number {
         const t = MaterialDatabase.heightT(y, height);
-        return MaterialDatabase.TEMP_BOTTOM
-            + (MaterialDatabase.TEMP_TOP - MaterialDatabase.TEMP_BOTTOM) * t;
+        const s = SEASON_PROFILE[this.currentSeason];
+        return s.bottom + (s.top - s.bottom) * t;
     }
 
     /** 熔岩在某高度的平衡温度 = max(空气环境, 地热)。

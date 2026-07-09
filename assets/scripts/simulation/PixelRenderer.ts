@@ -1,5 +1,8 @@
 import { Texture2D, SpriteFrame, Color, Rect } from "cc";
 import { PixelGrid } from "./PixelGrid";
+import { MaterialDatabase } from "./MaterialDatabase";
+import { MaterialType } from "./MaterialType";
+import { MovementSystem } from "./MovementSystem";
 
 /**
  * 像素渲染器：把模拟网格画到一张 Texture2D 上，供 Sprite 显示。
@@ -44,6 +47,9 @@ export class PixelRenderer {
         const sub = PixelRenderer.SUB;
         const w = this.grid.width * sub;
         const h = this.grid.height * sub;
+        // 风静止时与空气同色同质感（避免地图满屏风色噪点）
+        const windCalm = MovementSystem.isWindCalm();
+        const airColor = MaterialDatabase.get(MaterialType.Air).color;
         let i = 0;
         for (let y = 0; y < h; y++) {
             const cellY = Math.floor(y / sub);
@@ -53,9 +59,13 @@ export class PixelRenderer {
                 const cellX = Math.floor(x / sub);
                 const sx = x % sub;
                 const p = this.grid.getCell(cellX, srcY);
-                const c: Color = p ? p.color : Color.BLACK;
-                // 基于坐标的稳定色差（±18），不随帧闪烁
-                const jitter = PixelRenderer.subPixelJitter(cellX, cellY, sx, sy);
+                // 空气（以及静止的风）使用完全一致的颜色，不做颗粒抖动，让地图更干净；仅空气走此逻辑
+                const isAir = p !== null && p.materialType === MaterialType.Air;
+                const isCalmWind = p !== null && p.materialType === MaterialType.Wind && windCalm;
+                const c: Color = p === null ? Color.BLACK
+                    : (isCalmWind ? airColor : p.color);
+                // 基于坐标的稳定色差（±18），不随帧闪烁；空气/静止风不使用，保持纯净
+                const jitter = (isAir || isCalmWind) ? 0 : PixelRenderer.subPixelJitter(cellX, cellY, sx, sy);
                 this.buffer[i++] = clampByte(c.r + jitter);
                 this.buffer[i++] = clampByte(c.g + jitter);
                 this.buffer[i++] = clampByte(c.b + jitter);
