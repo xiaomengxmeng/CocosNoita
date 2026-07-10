@@ -832,7 +832,7 @@ export class PixelGrid {
             for (let c = 0; c < w; c++) {
                 if (!template[r][c]) continue;
                 const x = centerX + c - offX;
-                const y = centerY + r - offY;
+                const y = centerY + (h - 1 - r) - offY; // 翻转行：模板 r=0（视觉顶部，如树冠/云顶）映射到屏幕上方，修正整体对象倒立
                 if (!this.canSpawnInto(x, y, materialType)) continue;
                 this.setMaterial(x, y, materialType);
                 const p = this.cells[x][y];

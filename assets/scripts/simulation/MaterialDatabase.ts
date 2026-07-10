@@ -584,8 +584,9 @@ export class MaterialDatabase {
                 lateralProbability: 0.9,
                 canBeDisplaced: false,
                 startTemperature: 5,
-                // 降水预算：云下完这些份后逐渐消散（变空气），形成空洞直至消失
-                startPrecip: 16,
+                // 降水预算：云存水改由 EntitySystem.condenseClouds 经蒸汽 accretion 积累到组状态(precipBudget)，
+                // 此处不再用材料默认预算（置 -1，避免与组状态冲突）
+                startPrecip: -1,
                 // 反应交由 EntitySystem 统一驱动（整团共享充能/预算，整团位移），此处清空
                 reactions: [],
             }

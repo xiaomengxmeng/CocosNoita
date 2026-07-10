@@ -62,7 +62,9 @@ export class PixelPool {
             pixel.moveProbability = -1;
             pixel.precipBudget = -1;
             pixel.groupId = 0;
-            
+            pixel.plantPart = 0;
+            pixel.growthDir = 0;
+
             return pixel;
         }
 
@@ -84,7 +86,9 @@ export class PixelPool {
             isPlayerSpell: false,
             moveProbability: -1,
             precipBudget: -1,
-            groupId: 0
+            groupId: 0,
+            plantPart: 0,
+            growthDir: 0
         };
     }
 

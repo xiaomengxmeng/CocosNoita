@@ -1,47 +1,18 @@
 import { MaterialType } from "./MaterialType";
 
 /**
- * 整体对象的形状模板。
- * 每个模板是一个以 (0,0) 居中的 0/1 掩码（1=填充），落笔时按掩码盖章，天然呈现物体轮廓。
- * main = 笔刷生成的主物体（较大、有形状）；small = 分裂/开花产生的子物体（小号、同样有形状）。
+ * 整体对象的形状模板（0/1 掩码盖章）已于 2026-07-10 的涌现式重构中弃用。
+ * 云改为由高空冷区的蒸汽逐格 accretion 长成（见 EntitySystem.condenseClouds）；
+ * 植物改为玩家落种子后逐格抽枝生长（见 EntitySystem.plantSeed / behavePlant）。
+ * 本文件保留为通用模板工具，但云/植物不再使用任何模板。
  */
 export class MaterialTemplate {
-    private static readonly mainTemplates: Partial<Record<MaterialType, number[][]>> = {
-        // 云：双顶鼓包 + 饱满中段 + 略平底部（约 30 像素，比原 8 像素大），呈现蓬松云朵轮廓
-        [MaterialType.Cloud]: [
-            [0, 0, 1, 1, 0, 0, 1, 1, 0, 0],
-            [0, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-            [0, 1, 1, 1, 1, 1, 1, 1, 1, 0],
-        ],
-        // 植物：灌木冠 + 细茎（约 16 像素），一眼是株植物
-        [MaterialType.Plant]: [
-            [0, 0, 1, 1, 0, 0],
-            [0, 1, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1, 1],
-            [0, 0, 1, 1, 0, 0],
-            [0, 0, 1, 0, 0, 0],
-            [0, 0, 1, 0, 0, 0],
-        ],
-    };
+    /** 主模板（已弃用：云/植物不再使用） */
+    private static readonly mainTemplates: Partial<Record<MaterialType, number[][]>> = {};
+    /** 小模板（已弃用：云/植物不再使用） */
+    private static readonly smallTemplates: Partial<Record<MaterialType, number[][]>> = {};
 
-    private static readonly smallTemplates: Partial<Record<MaterialType, number[][]>> = {
-        // 小云（分裂产生，约 11 像素），同样保持云形
-        [MaterialType.Cloud]: [
-            [0, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1],
-            [0, 1, 1, 1, 0],
-        ],
-        // 小苗（开花产生，约 8 像素），完整小植物轮廓
-        [MaterialType.Plant]: [
-            [0, 1, 1, 0],
-            [1, 1, 1, 1],
-            [0, 1, 0, 0],
-            [0, 1, 0, 0],
-        ],
-    };
-
-    /** 取模板；small=true 返回小号版。无对应模板返回 null */
+    /** 取模板；small=true 返回小号版。已弃用，恒返回 null（云/植物走涌现成形） */
     public static get(type: MaterialType, small = false): number[][] | null {
         const t = small ? MaterialTemplate.smallTemplates[type] : MaterialTemplate.mainTemplates[type];
         return t ? t : null;

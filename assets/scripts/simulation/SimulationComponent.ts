@@ -40,6 +40,11 @@ export class SimulationComponent extends Component {
     public brushRadius: number = 3;
     @property
     public brushAmount: number = 12;
+    /** 右键释放的"一大团"尺寸（远大于左键笔刷，落一大坨选定元素） */
+    @property
+    public blobRadius: number = 12;
+    @property
+    public blobAmount: number = 140;
     @property
     public igniteRadius: number = 8;
     @property
@@ -67,6 +72,9 @@ export class SimulationComponent extends Component {
     private isPainting: boolean = false;
     private lastPaintPos: Vec2 | null = null;
     private paintButton: number = EventMouse.BUTTON_LEFT;
+    private lastEntitySpawn: Vec2 | null = null;
+    /** 整体对象（云/植物）连续生成的最小间距，避免拖动/长按叠出碎云 */
+    private entitySpawnGap: number = 8;
     private paletteCells: Map<MaterialType, Node> = new Map();
     /** 季节切换按钮（显示当前季节名，点击切下一季） */
     private seasonLabel: Label | null = null;
@@ -225,6 +233,7 @@ export class SimulationComponent extends Component {
 
     private selectMaterial(type: MaterialType): void {
         this.paintMaterial = type;
+        this.lastEntitySpawn = null; // 切材料后允许立即生成，避免被节流挡掉
         this.updateHud();
         this.updateSelectionHighlight();
     }
@@ -361,23 +370,42 @@ export class SimulationComponent extends Component {
 
     private applyBrush(gx: number, gy: number): void {
         if (this.paintButton === EventMouse.BUTTON_RIGHT) {
-            this.sim.ignite(gx, gy, this.igniteRadius);
+            // 右键：释放一大团当前选定的元素（大半径 + 大数量），一次性落一大坨
+            if (this.paintMaterial === MaterialType.Cloud) {
+                this.sim.spawnCloud(gx, gy);
+            } else if (this.paintMaterial === MaterialType.Plant) {
+                this.sim.spawnPlant(gx, gy);
+            } else {
+                this.sim.spawn(gx, gy, this.paintMaterial, this.blobAmount, this.blobRadius);
+            }
         } else if (this.shiftDown) {
             this.sim.explode(gx, gy, this.explodeRadius);
         } else if (this.paintMaterial === MaterialType.Cloud) {
             // 画云：生成一朵有形状的云（整体实体，约 30 像素，整团行动）
-            this.sim.spawnCloud(gx, gy);
+            this.trySpawnEntity(gx, gy, () => this.sim.spawnCloud(gx, gy));
         } else if (this.paintMaterial === MaterialType.Plant) {
             // 画植物：生成一株有形状的植物（整体实体，约 16 像素，整株行动）
-            this.sim.spawnPlant(gx, gy);
+            this.trySpawnEntity(gx, gy, () => this.sim.spawnPlant(gx, gy));
         } else {
             this.sim.spawn(gx, gy, this.paintMaterial, this.brushAmount, this.brushRadius);
         }
     }
 
-    private onPaintStart(event: EventTouch): void {
+    /** 整体对象节流生成：按下时（lastEntitySpawn 已清空）必生成；拖动/长按仅当移动 ≥ entitySpawnGap 才再盖一朵 */
+    private trySpawnEntity(gx: number, gy: number, spawn: () => void): void {
+        if (this.lastEntitySpawn) {
+            const dx = gx - this.lastEntitySpawn.x;
+            const dy = gy - this.lastEntitySpawn.y;
+            if (dx * dx + dy * dy < this.entitySpawnGap * this.entitySpawnGap) return;
+        }
+        spawn();
+        this.lastEntitySpawn = new Vec2(gx, gy);
+    }
+
+    private onPaintStart(event: EventTouch): void {  
         this.isPainting = true;
         this.paintButton = EventMouse.BUTTON_LEFT;
+        this.lastEntitySpawn = null; // 强制本次按下生成一朵，避免长按每帧叠加
         const g = this.screenToGrid(event);
         this.lastPaintPos = g;
         this.applyBrush(g.x, g.y);
@@ -393,6 +421,7 @@ export class SimulationComponent extends Component {
     private onPaintMouseDown(event: EventMouse): void {
         this.isPainting = true;
         this.paintButton = event.getButton();
+        this.lastEntitySpawn = null; // 强制本次按下生成一朵，避免长按每帧叠加
         const g = this.screenToGrid(event);
         this.lastPaintPos = g;
         this.applyBrush(g.x, g.y);

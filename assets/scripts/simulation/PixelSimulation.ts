@@ -81,13 +81,13 @@ export class PixelSimulation {
         return this.grid.destroyCircle(x, y, radius);
     }
 
-    /** 生成一朵有形状的云（整体实体） */
+    /** 落一个云种子（高空）：后续由蒸汽 accretion 自然长胖成形、整团降雨（详见 EntitySystem） */
     public spawnCloud(x: number, y: number): void {
-        EntitySystem.instance.spawnBlob(this.grid, MaterialType.Cloud, x, y, false);
+        EntitySystem.instance.spawnCloudSeed(this.grid, x, y);
     }
-    /** 生成一株有形状的植物（整体实体） */
+    /** 种下一株植物种子：后续逐格抽枝生长、分化叶/花（详见 EntitySystem） */
     public spawnPlant(x: number, y: number): void {
-        EntitySystem.instance.spawnBlob(this.grid, MaterialType.Plant, x, y, false);
+        EntitySystem.instance.plantSeed(this.grid, x, y);
     }
 
     /** 获取性能统计（透传给网格） */

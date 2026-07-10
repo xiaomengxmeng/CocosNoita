@@ -35,6 +35,10 @@ export interface Pixel{
     precipBudget:number;
     /** 实体分组 ID：0=未分组；>0 表示属于某个整体实体(云团/植物)，由 EntitySystem 统一驱动 */
     groupId:number;
+    /** 植物部件：0=茎 1=叶 2=花 3=芽（仅 Plant 使用，其余材料恒 0） */
+    plantPart:number;
+    /** 上次生长方向（DIRS8 索引+1，0=无）：用于防回卷与延续抽枝趋势（仅 Plant 使用） */
+    growthDir:number;
 }
 export namespace Pixel{
     //从材料类型创建像素
@@ -55,7 +59,9 @@ export namespace Pixel{
             isPlayerSpell: false,
             moveProbability: -1,
             precipBudget: -1,
-            groupId: 0
+            groupId: 0,
+            plantPart: 0,
+            growthDir: 0
         }
     }
 }
