@@ -294,6 +294,8 @@
     "hudSwatch": null,
     "brushRadius": 3,
     "brushAmount": 12,
+    "blobRadius": 12,
+    "blobAmount": 140,
     "igniteRadius": 8,
     "explodeRadius": 10,
     "paletteCellSize": 52,

@@ -43,6 +43,14 @@ export enum MaterialType {
     Hail = 20,
     /** 风 */
     Wind = 21,
+    /** 海绵 */
+    Sponge = 22,
+    /** 干冰 */
+    DryIce = 23,
+    /** 导火索 */
+    Fuse = 24,
+    /** 燃烧中的导火索（导火索被点燃后的内部状态，玩家不直接绘制） */
+    BurningFuse = 25,
 }
 export enum PixelMovementMode{
     Static=0,

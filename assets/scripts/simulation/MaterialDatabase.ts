@@ -187,7 +187,7 @@ export class MaterialDatabase {
     }
     public static initialize(): void {
         if (this.initialized) return;
-        this.definitions = new Array<MaterialDefinition>(22);
+        this.definitions = new Array<MaterialDefinition>(26);
 
         // 空气：可被替换、不阻挡玩家，是所有空格子的默认材料
         this.definitions[MaterialType.Air] = this.createDef(
@@ -653,6 +653,87 @@ export class MaterialDatabase {
                 moveProbability: 1,
                 lateralProbability: 1,
                 canBeDisplaced: true,
+            }
+        );
+
+        // 海绵：固定固体，吸水存于 lifetime，受热(≥50°C)把水"挤"到相邻空气处
+        this.definitions[MaterialType.Sponge] = this.createDef(
+            MaterialType.Sponge,
+            "海绵",
+            new Color(226, 198, 160, 255),
+            24,
+            {
+                movementMode: PixelMovementMode.Static,
+                canBeDisplaced: false,
+                // 吸水：邻水按概率被吸收(变空气，水存入本格 lifetime)，封顶 40
+                // 受热(≥50°C)：把储存的水挤到相邻空气处，lifetime 递减；干后停止
+                reactions: [
+                    { when: {}, effect: Effects.absorb([MaterialType.Water], MaterialType.Air, 1, 40, 0.5) },
+                    { when: { tempGte: 50 }, effect: Effects.release(MaterialType.Water, 0.5, 2) },
+                ],
+            }
+        );
+
+        // 干冰：极冷固体，主动把邻格水冻成冰；自身缓慢升华消失（任何季节/高度都能造冰）
+        this.definitions[MaterialType.DryIce] = this.createDef(
+            MaterialType.DryIce,
+            "干冰",
+            new Color(225, 240, 250, 255),
+            30,
+            {
+                movementMode: PixelMovementMode.Static,
+                startTemperature: -78,
+                startLifetime: 300,
+                lifetimeDecay: 0.5,
+                consumesLifetime: true,
+                burnoutMaterial: MaterialType.Air, // 升华消失
+                // 主动冻结：邻格水按概率冻成冰
+                reactions: [
+                    { when: {}, effect: Effects.affectNeighbors([MaterialType.Water], 0.4, MaterialType.Ice) },
+                ],
+            }
+        );
+
+        // 导火索：固定固体，被火/燃烧中的导火索/熔岩点燃后进入"燃烧中的导火索"状态，
+        // 火焰沿索逐格蔓延(延时)，末端烧尽变火引爆/点燃目标
+        this.definitions[MaterialType.Fuse] = this.createDef(
+            MaterialType.Fuse,
+            "导火索",
+            new Color(96, 72, 44, 255),
+            20,
+            {
+                movementMode: PixelMovementMode.Static,
+                canBeDisplaced: false,
+                flammability: 0,
+                igniteTemperature: 0,
+                startLifetime: 3, // 点燃倒计时（兼作 igniteDelay 计时器）；≥2 才能打破同帧级联
+                // 邻火/燃烧中的导火索/熔岩 → 倒计时结束才进入燃烧状态（左右对称蔓延）
+                reactions: [
+                    { when: { hasNeighborOf: [MaterialType.Fire, MaterialType.BurningFuse, MaterialType.Lava] }, effect: Effects.igniteDelay(MaterialType.BurningFuse) },
+                ],
+            }
+        );
+
+        // 燃烧中的导火索：固定燃烧前沿，逐格点亮相邻导火索；
+        // 中段烧尽变烟（烟低温且非热源，上飘不会引燃别处导火索），仅末端接触火药/油时才变火去引爆。
+        this.definitions[MaterialType.BurningFuse] = this.createDef(
+            MaterialType.BurningFuse,
+            "燃烧中的导火索",
+            new Color(255, 140, 40, 255),
+            26,
+            {
+                movementMode: PixelMovementMode.Static,
+                canBeDisplaced: false,
+                startLifetime: 6,
+                lifetimeDecay: 1,
+                consumesLifetime: true,
+                // 中段：烧尽变烟，不再产出会上飘去点别处导火索的火
+                burnoutMaterial: MaterialType.Smoke,
+                // 末端：仅相邻有火药/油时才变火引爆（靠 stepCell 第4步 reactions 在寿命耗尽前触发）
+                reactions: [
+                    { when: { hasNeighborOf: [MaterialType.Gunpowder, MaterialType.Oil] }, effect: Effects.transformTo(MaterialType.Fire) },
+                ],
+                playerDamagePerSecond: 4,
             }
         );
 

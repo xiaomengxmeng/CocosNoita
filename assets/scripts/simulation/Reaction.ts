@@ -70,6 +70,23 @@ export class Effects {
         return (ctx) => { ctx.setSelf(type); return true; };
     }
 
+    /**
+     * 延时点燃：本格在触发条件命中（邻格有火/燃烧中的导火索/熔岩）期间，
+     * 每步把自身 lifetime 减 1，减到 0 才转为 become（终止型）。
+     * lifetime 即"点燃倒计时"，由材料 startLifetime 设定。延迟使点燃不会在本帧内沿索级联，
+     * 从而消除"左→右爆燃、右→左正常"的扫描方向不对称。
+     */
+    static igniteDelay(become: MaterialType): ReactionEffect {
+        return (ctx) => {
+            ctx.pixel.lifetime -= 1;
+            if (ctx.pixel.lifetime <= 0) {
+                ctx.setSelf(become);
+                return true;
+            }
+            return false;
+        };
+    }
+
     /** 对邻居作用：遍历 4 邻，命中 targetTypes 按 chance 概率变为 become（非终止型） */
     static affectNeighbors(types: MaterialType[], chance: number, become: MaterialType): ReactionEffect {
         return (ctx) => {
@@ -264,6 +281,29 @@ export class Effects {
                 }
             }
             ctx.pixel.lifetime = 0;
+        };
+    }
+
+    /**
+     * 释放储存物：仅当本格已蓄能(lifetime>0)时，按 chance 在相邻空气处生成 storedType(如水)，
+     * 并扣减 lifetime(cost)。用于海绵受热"挤"出水。lifetime 降至 0 后停止释放(干海绵)。
+     */
+    static release(storedType: MaterialType, chance: number, cost: number): ReactionEffect {
+        return (ctx) => {
+            if (ctx.pixel.lifetime <= 0) return;
+            if (Math.random() >= chance) return;
+            const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+            const spots: { x: number; y: number }[] = [];
+            for (const [dx, dy] of dirs) {
+                const nx = ctx.x + dx;
+                const ny = ctx.y + dy;
+                const c = ctx.grid.getCell(nx, ny);
+                if (c && c.materialType === MaterialType.Air) spots.push({ x: nx, y: ny });
+            }
+            if (spots.length === 0) return;
+            const s = spots[(Math.random() * spots.length) | 0];
+            ctx.spawn(storedType, s.x, s.y);
+            ctx.pixel.lifetime = Math.max(0, ctx.pixel.lifetime - cost);
         };
     }
 }

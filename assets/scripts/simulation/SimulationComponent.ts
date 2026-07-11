@@ -38,6 +38,9 @@ export class SimulationComponent extends Component {
 
     @property
     public brushRadius: number = 3;
+    /** 导火索专用笔刷半径（引线通常画细一些，避免太粗） */
+    @property
+    public fuseBrushRadius: number = 2;
     @property
     public brushAmount: number = 12;
     /** 右键释放的"一大团"尺寸（远大于左键笔刷，落一大坨选定元素） */
@@ -55,6 +58,9 @@ export class SimulationComponent extends Component {
     public paletteCellSize: number = 52;
     @property
     public paletteSpacing: number = 6;
+    /** 调色板每排格子数（超过则自动换行） */
+    @property
+    public paletteCols: number = 12;
 
     /** 调色板顺序（对应格子从左到右） */
     private palette: MaterialType[] = [
@@ -62,7 +68,8 @@ export class SimulationComponent extends Component {
         MaterialType.Fire, MaterialType.Lava, MaterialType.Poison, MaterialType.Ice,
         MaterialType.Smoke, MaterialType.Steam, MaterialType.Debris,
         MaterialType.Oil, MaterialType.Acid, MaterialType.Gunpowder, MaterialType.Plant,
-        MaterialType.Snow, MaterialType.Cloud, MaterialType.Rain, MaterialType.Hail, MaterialType.Wind,
+        MaterialType.Snow, MaterialType.Cloud, MaterialType.Rain, MaterialType.Hail,         MaterialType.Wind,
+        MaterialType.Sponge, MaterialType.DryIce, MaterialType.Fuse,
     ];
 
     private sim!: PixelSimulation;
@@ -151,40 +158,50 @@ export class SimulationComponent extends Component {
         return def.color.clone();
     }
 
-    /** 在模拟区下方生成一排可点击的格子（纯 Graphics 绘制，颜色按 0~255 编码） */
+    /** 在模拟区下方生成可点击的格子（纯 Graphics 绘制，颜色按 0~255 编码），超出每排数量自动换行 */
     private   buildPalette(): void {
         const cell = this.paletteCellSize;
         const gap = this.paletteSpacing;
         const n = this.palette.length;
-        const totalW = n * cell + (n - 1) * gap;
-        const startX = -totalW / 2 + cell / 2;
+        const cols = Math.max(1, Math.min(this.paletteCols, n));
+        const rows = Math.ceil(n / cols);
+        const maxRowW = cols * cell + (cols - 1) * gap;
+        const totalH = rows * cell + (rows - 1) * gap;
 
         let container = this.paletteContainer;
         if (!container) {
             container = new Node("MaterialPalette");
             container.parent = this.node.parent;
             const simBottom = this.node.position.y - (this.gridHeight * this.pixelScale * PixelRenderer.SUB) / 2;
-            container.setPosition(0, simBottom - cell / 2 - gap - 10, 0);
+            container.setPosition(0, simBottom - totalH / 2 - gap - 10, 0);
         }
 
-        // 背景条：半透明深色（0~255 编码）
+        // 背景条：半透明深色，覆盖所有排（0~255 编码）
         const bg = new Node("bg");
         bg.parent = container;
         const bgUi = bg.addComponent(UITransform);
-        bgUi.setContentSize(totalW + gap * 2, cell + gap * 2);
+        bgUi.setContentSize(maxRowW + gap * 2, totalH + gap * 2);
         const bgG = bg.addComponent(Graphics);
         bgG.fillColor = new Color(20, 20, 24, 200);
-        bgG.fillRect(-(totalW + gap * 2) / 2, -(cell + gap * 2) / 2, totalW + gap * 2, cell + gap * 2);
+        bgG.fillRect(-(maxRowW + gap * 2) / 2, -(totalH + gap * 2) / 2, maxRowW + gap * 2, totalH + gap * 2);
         bg.setPosition(0, 0, -1);
 
         this.palette.forEach((type, i) => {
             const def = MaterialDatabase.get(type);
             const col = this.toColor(def);
+            const row = Math.floor(i / cols);
+            const colInRow = i % cols;
+            const countInRow = Math.min(cols, n - row * cols);
+            const rowW = countInRow * cell + (countInRow - 1) * gap;
+            const startX = -rowW / 2 + cell / 2;
+            const x = startX + colInRow * (cell + gap);
+            const y = totalH / 2 - cell / 2 - row * (cell + gap);
+
             const cellNode = new Node(`palette_${def.displayName}`);
             const ui = cellNode.addComponent(UITransform);
             ui.setContentSize(cell, cell);
             cellNode.parent = container;
-            cellNode.setPosition(startX + i * (cell + gap), 0, 0);
+            cellNode.setPosition(x, y, 0);
 
             // 颜色填充：Graphics 即时绘制，颜色按 0~255 编码，零纹理依赖
             const g = cellNode.addComponent(Graphics);
@@ -387,7 +404,8 @@ export class SimulationComponent extends Component {
             // 画植物：生成一株有形状的植物（整体实体，约 16 像素，整株行动）
             this.trySpawnEntity(gx, gy, () => this.sim.spawnPlant(gx, gy));
         } else {
-            this.sim.spawn(gx, gy, this.paintMaterial, this.brushAmount, this.brushRadius);
+            const r = this.paintMaterial === MaterialType.Fuse ? this.fuseBrushRadius : this.brushRadius;
+            this.sim.spawn(gx, gy, this.paintMaterial, this.brushAmount, r);
         }
     }
 
